@@ -38,7 +38,7 @@ async function execute(i) {
     if (product.imageUrl && /^https:\/\//i.test(product.imageUrl)) embed.setThumbnail(product.imageUrl);
     await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
     await AnalyticsEvent.create({ guildId: i.guildId, event: "review_submitted", productId: product._id, orderId: order._id, userId: i.user.id }).catch(() => {});
-    await audit(i.guildId, i.user.id, "review.submitted", review.id, { productId: product.id, rating });
+    await audit(i.guildId, i.user.id, "review.submitted", reviewRecord.id, { productId: product.id, rating });
     return i.reply({ content: "Thank you! Your review has been posted in the reviews channel.", ephemeral: true });
   } catch (error) {
     if (error?.code === 11000) return i.reply({ content: "You've already reviewed this order. Each verified order can receive one review.", ephemeral: true });

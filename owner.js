@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, EmbedBuilder } = require("discord.js");
-const { GuildConfig, Order, Subscription } = require("../models");
-const { isGlobalOwner } = require("../permissions");
+const { GuildConfig, Order, Subscription } = require("./models");
+const { isGlobalOwner } = require("./permissions");
 const command = new SlashCommandBuilder().setName("owner").setDescription("Global Crystal Designs owner controls")
   .addSubcommand(s => s.setName("overview").setDescription("View connected servers and platform totals"))
   .addSubcommand(s => s.setName("server").setDescription("View a server configuration")

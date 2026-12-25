@@ -2,8 +2,6 @@ require("dotenv").config();
 const { Client, GatewayIntentBits, Events } = require("discord.js");
 const { validateEnv } = require("./config");
 const { connectDatabase } = require("./db");
-const setup = require("./commands/setup");
-const store = require("./commands/store");
 const { commands, body } = require("./register-commands");
 const commandMap = new Map(commands.map(c => [c.command.name, c]));
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -31,7 +29,7 @@ client.on(Events.InteractionCreate, async interaction => {
       return;
     }
     if (interaction.isModalSubmit() && await setup.handleModal(interaction)) return;
-    if ((interaction.isButton() || interaction.isStringSelectMenu()) && await store.handleComponent(interaction)) return;
+    if ((interaction.isButton() || interaction.isStringSelectMenu()) && await commandMap.get("store")?.handleComponent?.(interaction)) return;
     if ((interaction.isButton() || interaction.isChannelSelectMenu() || interaction.isRoleSelectMenu()) &&
       (await setup.handle(interaction) || await setup.handleSelect(interaction))) return;
   } catch (error) {

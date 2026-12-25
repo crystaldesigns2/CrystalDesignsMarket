@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node index.js",
     "deploy:commands": "node deploy-commands.js",
-    "check": "node --check index.js && node --check deploy-commands.js && node --check register-commands.js && node --check models.js && node --check review.js && node --check analytics.js"
+    "check": "for file in *.js; do node --check \"$file\" || exit 1; done"
   },
   "engines": { "node": ">=20.11.0" },
   "dependencies": {

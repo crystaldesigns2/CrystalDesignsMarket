@@ -1,13 +1,13 @@
 {
   "name": "crystal-designs",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Crystal Designs multi-server Discord marketplace bot",
+  "description": "Crystal Designs Discord-first classic Roblox shirt marketplace",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "deploy:commands": "node src/deploy-commands.js",
-    "check": "node --check src/index.js && node --check src/deploy-commands.js && node --check src/register-commands.js"
+    "check": "node --check src/index.js && node --check src/deploy-commands.js"
   },
   "engines": { "node": ">=20.11.0" },
   "dependencies": {

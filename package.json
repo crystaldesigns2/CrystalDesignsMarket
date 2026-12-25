@@ -3,11 +3,11 @@
   "version": "1.1.0",
   "private": true,
   "description": "Crystal Designs Discord-first classic Roblox shirt marketplace",
-  "main": "src/index.js",
+  "main": "index.js",
   "scripts": {
-    "start": "node src/index.js",
-    "deploy:commands": "node src/deploy-commands.js",
-    "check": "node --check src/index.js && node --check src/deploy-commands.js"
+    "start": "node index.js",
+    "deploy:commands": "node deploy-commands.js",
+    "check": "node --check index.js && node --check deploy-commands.js && node --check register-commands.js && node --check models.js && node --check review.js && node --check analytics.js"
   },
   "engines": { "node": ">=20.11.0" },
   "dependencies": {

@@ -2,7 +2,7 @@ require("dotenv").config();
 const crypto = require("node:crypto");
 const mongoose = require("mongoose");
 const {
-  Client, GatewayIntentBits, Events, SlashCommandBuilder, PermissionFlagsBits,
+  Client, GatewayIntentBits, Events, SlashCommandBuilder, PermissionFlagsBits, ChannelType,
   EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle
 } = require("discord.js");
 
@@ -16,6 +16,7 @@ const Product = mongoose.models.Product || mongoose.model("Product", new Schema(
   name: { type: String, required: true, maxlength: 100 },
   description: { type: String, default: "", maxlength: 1000 },
   classicShirtAssetId: { type: String, required: true },
+  imageUrl: { type: String, default: "" },
   robuxPrice: { type: Number, required: true, min: 1 },
   active: { type: Boolean, default: true },
   createdBy: String
@@ -51,9 +52,28 @@ const LicenseKey = mongoose.models.LicenseKey || mongoose.model("LicenseKey", ne
   createdAt: { type: Date, default: Date.now }
 }));
 
+const Review = mongoose.models.Review || mongoose.model("Review", new Schema({
+  guildId: { type: String, required: true, index: true }, productId: { type: Schema.Types.ObjectId, ref: "Product", required: true },
+  orderId: { type: Schema.Types.ObjectId, ref: "Order", required: true }, discordUserId: { type: String, required: true },
+  rating: { type: Number, required: true, min: 1, max: 5 }, comment: { type: String, required: true, maxlength: 1000 },
+  status: { type: String, enum: ["published", "hidden"], default: "published" }, channelId: String, messageId: String
+}, { timestamps: true }));
+Review.schema.index({ guildId: 1, productId: 1, discordUserId: 1 }, { unique: true });
+const AnalyticsEvent = mongoose.models.AnalyticsEvent || mongoose.model("AnalyticsEvent", new Schema({
+  guildId: { type: String, required: true, index: true },
+  event: { type: String, enum: ["shop_view", "purchase_started", "review_submitted", "forum_published", "order_delivered"], required: true },
+  productId: { type: Schema.Types.ObjectId, ref: "Product" }, orderId: { type: Schema.Types.ObjectId, ref: "Order" }, userId: String,
+  metadata: { type: Schema.Types.Mixed, default: {} }
+}, { timestamps: true }));
+AnalyticsEvent.schema.index({ guildId: 1, event: 1, createdAt: -1 });
+const RedeemAttempt = mongoose.models.RedeemAttempt || mongoose.model("RedeemAttempt", new Schema({
+  guildId: { type: String, required: true }, discordUserId: { type: String, required: true }
+}, { timestamps: true }));
+RedeemAttempt.schema.index({ createdAt: 1 }, { expireAfterSeconds: 900 });
 const GuildConfig = mongoose.models.GuildConfig || mongoose.model("GuildConfig", new Schema({
   guildId: { type: String, required: true, unique: true, index: true },
   storeName: String,
+  channels: { reviews: String, audit: String, storefront: String },
   plan: {
     tier: { type: String, enum: ["free", "premium", "custom"], default: "free" },
     expiresAt: Date,
@@ -68,8 +88,22 @@ const commands = [
       .addStringOption(o => o.setName("name").setDescription("Product name").setRequired(true).setMaxLength(100))
       .addStringOption(o => o.setName("description").setDescription("Short description").setRequired(true).setMaxLength(1000))
       .addStringOption(o => o.setName("shirt-asset-id").setDescription("Numeric Roblox classic shirt asset ID").setRequired(true))
-      .addIntegerOption(o => o.setName("robux-price").setDescription("Price in Robux").setRequired(true).setMinValue(1))),
+      .addIntegerOption(o => o.setName("robux-price").setDescription("Price in Robux").setRequired(true).setMinValue(1))
+      .addStringOption(o => o.setName("image-url").setDescription("Optional HTTPS shirt image URL"))),
   new SlashCommandBuilder().setName("shop").setDescription("Browse the classic shirt catalogue"),
+  new SlashCommandBuilder().setName("forum-publish").setDescription("Publish one shirt as a forum catalogue post")
+    .addStringOption(o => o.setName("product-id").setDescription("Product ID from /shop").setRequired(true))
+    .addChannelOption(o => o.setName("forum").setDescription("Forum channel for the shirt post").addChannelTypes(ChannelType.GuildForum).setRequired(true)),
+  new SlashCommandBuilder().setName("settings").setDescription("Configure marketplace settings")
+    .addChannelOption(o => o.setName("reviews-channel").setDescription("Channel for verified buyer reviews").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
+  new SlashCommandBuilder().setName("review").setDescription("Review a shirt you purchased")
+    .addStringOption(o => o.setName("product-id").setDescription("Product ID from /shop").setRequired(true))
+    .addIntegerOption(o => o.setName("rating").setDescription("Rating from 1 to 5").setMinValue(1).setMaxValue(5).setRequired(true))
+    .addStringOption(o => o.setName("comment").setDescription("Review text (10–1000 characters)").setMinLength(10).setMaxLength(1000).setRequired(true)),
+  new SlashCommandBuilder().setName("analytics").setDescription("View marketplace analytics")
+    .addSubcommand(s => s.setName("overview").setDescription("Server marketplace overview"))
+    .addSubcommand(s => s.setName("product").setDescription("Analytics for one shirt")
+      .addStringOption(o => o.setName("product-id").setDescription("Product ID").setRequired(true))),
   new SlashCommandBuilder().setName("purchase").setDescription("Start a classic shirt purchase")
     .addStringOption(o => o.setName("product-id").setDescription("Product ID shown by /shop").setRequired(true)),
   new SlashCommandBuilder().setName("redeem").setDescription("Redeem a one-time delivery code")
@@ -94,6 +128,13 @@ function isStaff(interaction) {
 function hashCode(code) {
   return crypto.createHash("sha256").update(code).digest("hex");
 }
+async function track(guildId, event, details = {}) {
+  try { await AnalyticsEvent.create({ guildId, event, ...details }); }
+  catch (error) { console.error("[analytics] event write failed:", error.message); }
+}
+function isHttpsUrl(value) {
+  try { return new URL(value).protocol === "https:"; } catch { return false; }
+}
 
 // This function is deliberately called only by a future trusted transaction verifier.
 // Do not call it based on shirt ownership, screenshots, or user-submitted transaction IDs.
@@ -116,13 +157,12 @@ async function execute(interaction) {
     if (!isStaff(interaction)) return interaction.reply({ content: "You need Manage Server permission to add products.", ephemeral: true });
     const assetId = interaction.options.getString("shirt-asset-id", true).trim();
     if (!/^\\d{5,20}$/.test(assetId)) return interaction.reply({ content: "The shirt asset ID must be numeric.", ephemeral: true });
+    const imageUrl = interaction.options.getString("image-url");
+    if (imageUrl && !isHttpsUrl(imageUrl)) return interaction.reply({ content: "Image URLs must use HTTPS.", ephemeral: true });
     const product = await Product.create({
-      guildId: interaction.guildId,
-      name: interaction.options.getString("name", true),
-      description: interaction.options.getString("description", true),
-      classicShirtAssetId: assetId,
-      robuxPrice: interaction.options.getInteger("robux-price", true),
-      createdBy: interaction.user.id
+      guildId: interaction.guildId, name: interaction.options.getString("name", true).trim(),
+      description: interaction.options.getString("description", true).trim(), classicShirtAssetId: assetId,
+      imageUrl: imageUrl || "", robuxPrice: interaction.options.getInteger("robux-price", true), createdBy: interaction.user.id
     });
     return interaction.reply({ content: `Added **${product.name}**. Product ID: \`${product.id}\`\nRoblox item: https://www.roblox.com/catalog/${assetId}/\n\nPurchase verification is currently disabled until a trusted Roblox transaction source is connected.`, ephemeral: true });
   }

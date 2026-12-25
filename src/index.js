@@ -1,0 +1,218 @@
+require("dotenv").config();
+const crypto = require("node:crypto");
+const mongoose = require("mongoose");
+const {
+  Client, GatewayIntentBits, Events, SlashCommandBuilder, PermissionFlagsBits,
+  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle
+} = require("discord.js");
+
+const required = ["DISCORD_TOKEN", "DISCORD_CLIENT_ID", "MONGODB_URI", "BOT_OWNER_ID"];
+const missing = required.filter((key) => !process.env[key]);
+if (missing.length) throw new Error(`Missing required environment variables: ${missing.join(", ")}`);
+
+const { Schema } = mongoose;
+const Product = mongoose.models.Product || mongoose.model("Product", new Schema({
+  guildId: { type: String, required: true, index: true },
+  name: { type: String, required: true, maxlength: 100 },
+  description: { type: String, default: "", maxlength: 1000 },
+  classicShirtAssetId: { type: String, required: true },
+  robuxPrice: { type: Number, required: true, min: 1 },
+  active: { type: Boolean, default: true },
+  createdBy: String
+}, { timestamps: true }));
+
+const Order = mongoose.models.Order || mongoose.model("Order", new Schema({
+  guildId: { type: String, required: true, index: true },
+  productId: { type: Schema.Types.ObjectId, ref: "Product", required: true },
+  discordUserId: { type: String, required: true, index: true },
+  provider: { type: String, enum: ["roblox"], default: "roblox" },
+  providerTransactionId: String,
+  amount: Number,
+  currency: { type: String, default: "Robux" },
+  status: { type: String, enum: ["pending", "verified", "delivered", "failed", "refunded"], default: "pending" },
+  verifiedAt: Date,
+  deliveredAt: Date
+}, { timestamps: true }));
+
+const RedeemCode = mongoose.models.RedeemCode || mongoose.model("RedeemCode", new Schema({
+  codeHash: { type: String, required: true, unique: true },
+  guildId: { type: String, required: true, index: true },
+  discordUserId: { type: String, required: true, index: true },
+  orderId: { type: Schema.Types.ObjectId, ref: "Order", required: true },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
+  redeemedAt: Date
+}, { timestamps: true }));
+
+const LicenseKey = mongoose.models.LicenseKey || mongoose.model("LicenseKey", new Schema({
+  guildId: { type: String, required: true, index: true },
+  discordUserId: { type: String, required: true, index: true },
+  orderId: { type: Schema.Types.ObjectId, ref: "Order", required: true, unique: true },
+  key: { type: String, required: true, unique: true },
+  createdAt: { type: Date, default: Date.now }
+}));
+
+const GuildConfig = mongoose.models.GuildConfig || mongoose.model("GuildConfig", new Schema({
+  guildId: { type: String, required: true, unique: true, index: true },
+  storeName: String,
+  plan: {
+    tier: { type: String, enum: ["free", "premium", "custom"], default: "free" },
+    expiresAt: Date,
+    lifetime: { type: Boolean, default: false },
+    source: String
+  }
+}, { timestamps: true }));
+
+const commands = [
+  new SlashCommandBuilder().setName("product").setDescription("Manage classic Roblox shirt products")
+    .addSubcommand(s => s.setName("create").setDescription("Add a classic shirt to your catalogue")
+      .addStringOption(o => o.setName("name").setDescription("Product name").setRequired(true).setMaxLength(100))
+      .addStringOption(o => o.setName("description").setDescription("Short description").setRequired(true).setMaxLength(1000))
+      .addStringOption(o => o.setName("shirt-asset-id").setDescription("Numeric Roblox classic shirt asset ID").setRequired(true))
+      .addIntegerOption(o => o.setName("robux-price").setDescription("Price in Robux").setRequired(true).setMinValue(1))),
+  new SlashCommandBuilder().setName("shop").setDescription("Browse the classic shirt catalogue"),
+  new SlashCommandBuilder().setName("purchase").setDescription("Start a classic shirt purchase")
+    .addStringOption(o => o.setName("product-id").setDescription("Product ID shown by /shop").setRequired(true)),
+  new SlashCommandBuilder().setName("redeem").setDescription("Redeem a one-time delivery code")
+    .addStringOption(o => o.setName("code").setDescription("Temporary code sent to you by DM").setRequired(true)),
+  new SlashCommandBuilder().setName("owner").setDescription("Global bot owner controls")
+    .addSubcommandGroup(g => g.setName("premium").setDescription("Manage server premium access")
+      .addSubcommand(s => s.setName("activate").setDescription("Grant premium to a Discord server")
+        .addStringOption(o => o.setName("guild-id").setDescription("Discord server ID").setRequired(true))
+        .addIntegerOption(o => o.setName("days").setDescription("Duration in days; omit for lifetime").setMinValue(1).setMaxValue(3650)))
+      .addSubcommand(s => s.setName("deactivate").setDescription("Revoke premium from a Discord server")
+        .addStringOption(o => o.setName("guild-id").setDescription("Discord server ID").setRequired(true)))
+      .addSubcommand(s => s.setName("status").setDescription("Check a server's premium status")
+        .addStringOption(o => o.setName("guild-id").setDescription("Discord server ID").setRequired(true))))
+].map(command => command.setDMPermission(false));
+
+function isOwner(userId) {
+  return Boolean(process.env.BOT_OWNER_ID && userId === process.env.BOT_OWNER_ID);
+}
+function isStaff(interaction) {
+  return isOwner(interaction.user.id) || interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+}
+function hashCode(code) {
+  return crypto.createHash("sha256").update(code).digest("hex");
+}
+
+// This function is deliberately called only by a future trusted transaction verifier.
+// Do not call it based on shirt ownership, screenshots, or user-submitted transaction IDs.
+async function issueCodeForVerifiedOrder(order) {
+  if (!order || order.status !== "verified" || !order.verifiedAt) {
+    throw new Error("A trusted, verified order is required before issuing a code.");
+  }
+  const rawCode = crypto.randomBytes(6).toString("hex").toUpperCase();
+  await RedeemCode.create({
+    codeHash: hashCode(rawCode), guildId: order.guildId,
+    discordUserId: order.discordUserId, orderId: order._id,
+    expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+  });
+  const user = await client.users.fetch(order.discordUserId);
+  await user.send(`Your purchase has been verified. Your one-time redemption code is: **${rawCode}**. It expires in 10 minutes. Use /redeem in the server where you purchased.`);
+}
+
+async function execute(interaction) {
+  if (interaction.commandName === "product") {
+    if (!isStaff(interaction)) return interaction.reply({ content: "You need Manage Server permission to add products.", ephemeral: true });
+    const assetId = interaction.options.getString("shirt-asset-id", true).trim();
+    if (!/^\\d{5,20}$/.test(assetId)) return interaction.reply({ content: "The shirt asset ID must be numeric.", ephemeral: true });
+    const product = await Product.create({
+      guildId: interaction.guildId,
+      name: interaction.options.getString("name", true),
+      description: interaction.options.getString("description", true),
+      classicShirtAssetId: assetId,
+      robuxPrice: interaction.options.getInteger("robux-price", true),
+      createdBy: interaction.user.id
+    });
+    return interaction.reply({ content: `Added **${product.name}**. Product ID: \`${product.id}\`\nRoblox item: https://www.roblox.com/catalog/${assetId}/\n\nPurchase verification is currently disabled until a trusted Roblox transaction source is connected.`, ephemeral: true });
+  }
+
+  if (interaction.commandName === "shop") {
+    const products = await Product.find({ guildId: interaction.guildId, active: true }).sort({ createdAt: -1 }).limit(20);
+    if (!products.length) return interaction.reply({ content: "There are no shirts listed yet. Staff can add one with /product create.", ephemeral: true });
+    const embed = new EmbedBuilder().setColor(0x279BFF).setTitle("Crystal Designs • Shirt Shop")
+      .setDescription(products.map(p => `**${p.name}** — ${p.robuxPrice.toLocaleString()} Robux\n${p.description}\n[View classic shirt](https://www.roblox.com/catalog/${p.classicShirtAssetId}/)\nProduct ID: \`${p.id}\``).join("\n\n"))
+      .setFooter({ text: "Roblox checkout • Robux only" });
+    return interaction.reply({ embeds: [embed], ephemeral: true });
+  }
+
+  if (interaction.commandName === "purchase") {
+    const id = interaction.options.getString("product-id", true);
+    const product = await Product.findOne({ _id: id, guildId: interaction.guildId, active: true });
+    if (!product) return interaction.reply({ content: "That product ID was not found in this server's shop.", ephemeral: true });
+    const order = await Order.create({
+      guildId: interaction.guildId, productId: product._id,
+      discordUserId: interaction.user.id, amount: product.robuxPrice, currency: "Robux",
+      provider: "roblox", status: "pending"
+    });
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setLabel("Open classic shirt on Roblox").setStyle(ButtonStyle.Link)
+        .setURL(`https://www.roblox.com/catalog/${product.classicShirtAssetId}/`)
+    );
+    return interaction.reply({
+      content: `Purchase started for **${product.name}** (${product.robuxPrice.toLocaleString()} Robux).\nOrder reference: \`${order.id}\`\n\nComplete the purchase on Roblox using the button. **No key or redemption code will be issued yet:** Roblox classic-shirt ownership does not prove that this Discord order was paid. The bot will only deliver after trusted transaction verification is connected.`,
+      components: [row], ephemeral: true
+    });
+  }
+
+  if (interaction.commandName === "redeem") {
+    const supplied = interaction.options.getString("code", true).trim().toUpperCase();
+    const codeHash = hashCode(supplied);
+    const record = await RedeemCode.findOneAndUpdate({
+      codeHash, guildId: interaction.guildId, discordUserId: interaction.user.id,
+      redeemedAt: null, expiresAt: { $gt: new Date() }
+    }, { $set: { redeemedAt: new Date() } }, { new: true });
+    if (!record) return interaction.reply({ content: "That code is invalid, expired, already used, or belongs to another account/server.", ephemeral: true });
+    const key = `CD-${crypto.randomBytes(4).toString("hex").toUpperCase()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+    await LicenseKey.create({ guildId: record.guildId, discordUserId: record.discordUserId, orderId: record.orderId, key });
+    await Order.updateOne({ _id: record.orderId, status: "verified" }, { $set: { status: "delivered", deliveredAt: new Date() } });
+    return interaction.reply({ content: `Redemption successful. Your product key is:\n\n\`${key}\`\n\nKeep it private.`, ephemeral: true });
+  }
+
+  if (interaction.commandName === "owner") {
+    if (!isOwner(interaction.user.id)) return interaction.reply({ content: "This command is restricted to the global bot owner.", ephemeral: true });
+    const guildId = interaction.options.getString("guild-id", true);
+    const action = interaction.options.getSubcommand();
+    if (action === "activate") {
+      const days = interaction.options.getInteger("days");
+      const expiresAt = days ? new Date(Date.now() + days * 86400000) : null;
+      await GuildConfig.findOneAndUpdate({ guildId }, { $set: {
+        "plan.tier": "premium", "plan.expiresAt": expiresAt,
+        "plan.lifetime": !days, "plan.source": "owner"
+      } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+      return interaction.reply({ content: `Premium activated for server \`${guildId}\` (${days ? `${days} days` : "lifetime"}).`, ephemeral: true });
+    }
+    if (action === "deactivate") {
+      await GuildConfig.findOneAndUpdate({ guildId }, { $set: {
+        "plan.tier": "free", "plan.expiresAt": null,
+        "plan.lifetime": false, "plan.source": "owner-revoked"
+      } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+      return interaction.reply({ content: `Premium revoked for server \`${guildId}\`.`, ephemeral: true });
+    }
+    const config = await GuildConfig.findOne({ guildId });
+    const plan = config?.plan;
+    return interaction.reply({ content: `Server \`${guildId}\`: **${plan?.tier || "free"}**\n${plan?.lifetime ? "Lifetime" : plan?.expiresAt ? `Expires ${plan.expiresAt.toISOString()}` : "No active expiry"}`, ephemeral: true });
+  }
+}
+
+const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+client.once(Events.ClientReady, async ready => {
+  await ready.application.commands.set(commands.map(c => c.toJSON()));
+  console.log(`[bot] Ready as ${ready.user.tag}; registered ${commands.length} commands.`);
+});
+client.on(Events.InteractionCreate, async interaction => {
+  if (!interaction.isChatInputCommand()) return;
+  try { await execute(interaction); }
+  catch (error) {
+    console.error("[command]", error);
+    const payload = { content: "Something went wrong. Please try again later.", ephemeral: true };
+    if (interaction.deferred || interaction.replied) await interaction.followUp(payload).catch(() => {});
+    else await interaction.reply(payload).catch(() => {});
+  }
+});
+async function main() {
+  await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 15000 });
+  console.log("[database] MongoDB connected");
+  await client.login(process.env.DISCORD_TOKEN);
+}
+main().catch(error => { console.error("[startup] Fatal error:", error); process.exit(1); });

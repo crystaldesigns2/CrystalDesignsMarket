@@ -1,7 +1,8 @@
 const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder } = require("discord.js");
-const { Product, GuildConfig } = require("../models");
-const { canManage } = require("../permissions");
-const { audit } = require("../audit");
+const { Product, GuildConfig } = require("./models");
+const { canManage } = require("./permissions");
+const { audit } = require("./audit");
+const { AnalyticsEvent } = require("./models");
 
 const command = new SlashCommandBuilder().setName("store").setDescription("View and manage your Discord marketplace")
   .addSubcommand(s => s.setName("view").setDescription("View the product catalogue"))
@@ -24,6 +25,7 @@ async function execute(i) {
   if (sub === "view" || sub === "product-list") {
     const products = await Product.find({ guildId: i.guildId, active: true }).limit(20);
     if (!products.length) return i.reply({ content: "No products have been published yet.", ephemeral: true });
+    await AnalyticsEvent.insertMany(products.map(p => ({ guildId: i.guildId, event: "catalog_view", productId: p._id, userId: i.user.id })), { ordered: false }).catch(() => {});
     const embed = new EmbedBuilder().setColor(0x279BFF).setTitle("Marketplace catalogue")
       .setDescription(products.map(p => `**${p.name}**\n${p.description}\n${p.channels.robux ? `🪙 ${p.robuxPrice ?? "Price unset"} Robux` : ""}${p.channels.clearlyDev ? ` • £${p.clearlyDevPrice ?? "Price unset"} on Clearly Dev` : ""}`).join("\n\n"));
     return i.reply({ embeds: [embed], ephemeral: true });

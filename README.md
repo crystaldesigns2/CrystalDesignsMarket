@@ -1,39 +1,35 @@
 # Crystal Designs
 
-A Discord-first, multi-server marketplace bot. All customer and server administration flows are designed to run inside Discord; this repository does not include a web dashboard.
+A Discord-first classic Roblox shirt marketplace bot. The shop, product management, order records, redemption, and owner premium controls run inside Discord.
 
 ## Stack
 - Node.js 20+
 - Discord.js 14
 - MongoDB / Mongoose
-- Railway deployment
 
-## Current foundation
-- Multi-guild configuration and isolated guild-scoped records
-- Interactive `/setup` wizard and resumable setup state
-- Free, Premium and Custom plan model
-- Premium durations: 1, 3, 12 months and lifetime
-- Custom includes Premium features plus customer branding
-- Product, order, subscription, points and audit data models
-- Permission-checked owner and staff command framework
-- Payment-provider adapters are deliberately fail-closed until official credentials, endpoints and webhook verification rules are configured
+## Commands
+- `/product create` — add a classic Roblox shirt using its numeric catalog asset ID and Robux price.
+- `/shop` — browse the server's active shirt catalogue.
+- `/purchase product-id` — create a pending order and open the Roblox classic-shirt listing.
+- `/redeem code` — redeem a temporary one-use code after trusted purchase verification has issued it.
+- `/owner premium activate` — global bot owner grants premium to a server (optional duration; omit for lifetime).
+- `/owner premium deactivate` — global bot owner revokes premium.
+- `/owner premium status` — inspect a server's premium status.
 
 ## Setup
 1. Create a Discord application and bot in the Discord Developer Portal.
-2. Enable the Server Members Intent only if you later add features that require it. Message Content Intent is not needed for slash-command workflows.
-3. Copy `.env.example` to `.env` and fill in the required values.
-4. Create a MongoDB database and set `MONGODB_URI`.
-5. Install dependencies with `npm install`.
-6. Start locally with `npm start`. The bot registers its slash commands globally on startup, so they appear in every server it is in.
+2. Create a MongoDB database.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `MONGODB_URI`, and `BOT_OWNER_ID`.
+4. Run `npm install`, then `npm run check`, then `npm start`.
+5. Invite the bot with the `bot` and `applications.commands` scopes.
 
-## Railway
-Deploy this repository to Railway, add the environment variables from `.env.example`, and deploy. Attach a Railway Volume and set `STORAGE_DIR` to its mount path if you plan to store uploaded product files locally. For production-scale downloads, use durable object storage rather than relying on an ephemeral container filesystem.
+## Purchase verification status — intentionally fail-closed
+Roblox classic-shirt ownership does not establish that a user purchased a specific shirt through a particular Discord order. The current build creates pending orders and displays the Roblox catalog link, but **does not issue redemption codes or product keys** until a trusted Roblox transaction source is integrated. Screenshots, user-submitted transaction IDs, and ownership checks are not accepted as payment proof.
 
-## Important integration notes
-- Roblox Gamepass ownership alone is not proof that a purchase was made through a particular store. The purchase-verification flow must use a trusted transaction source and reconcile the buyer, gamepass, product and order before delivery.
-- Dock account linking and Clearly Dev order verification require their current official API/webhook contracts. Do not paste secrets into source code or Discord.
-- Never deliver a product based only on a user-submitted screenshot or an unverified ownership claim.
-- Subscription expiry and loyalty balances are stored per server. The loyalty rule is 1 Robux or £1 actually paid = 1 point; do not award points for free orders, discounts not paid, or unverified transactions.
+The code issuance function requires an order already marked verified with a verification timestamp. Once an official, trusted transaction source is available, it can call that function after matching the buyer, shirt asset, amount, and order. Codes are stored as SHA-256 hashes, expire after 10 minutes, are bound to the purchasing Discord user and server, and can be redeemed once. Product keys are generated only during successful redemption.
 
 ## Security
-Keep `.env` private. Rotate any credential that is accidentally committed. Use least-privilege Discord roles and restrict global owner commands to `BOT_OWNER_ID`.
+- Keep `.env` private and never commit tokens or database credentials.
+- Only `BOT_OWNER_ID` can use global premium controls.
+- Product creation requires Manage Server permission or the global bot owner.
+- Redemption codes are random, hashed at rest, user/server-bound, time-limited, and single-use.

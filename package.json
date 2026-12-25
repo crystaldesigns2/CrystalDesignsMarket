@@ -1,0 +1,18 @@
+{
+  "name": "crystal-designs",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Crystal Designs multi-server Discord marketplace bot",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy:commands": "node src/deploy-commands.js",
+    "check": "node --check src/index.js && node --check src/deploy-commands.js && node --check src/register-commands.js"
+  },
+  "engines": { "node": ">=20.11.0" },
+  "dependencies": {
+    "discord.js": "^14.19.3",
+    "dotenv": "^16.4.7",
+    "mongoose": "^8.12.1"
+  }
+}

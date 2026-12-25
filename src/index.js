@@ -142,14 +142,19 @@ async function issueCodeForVerifiedOrder(order) {
   if (!order || order.status !== "verified" || !order.verifiedAt) {
     throw new Error("A trusted, verified order is required before issuing a code.");
   }
-  const rawCode = crypto.randomBytes(6).toString("hex").toUpperCase();
+  const rawCode = crypto.randomBytes(24).toString("hex").toUpperCase();
   await RedeemCode.create({
     codeHash: hashCode(rawCode), guildId: order.guildId,
     discordUserId: order.discordUserId, orderId: order._id,
     expiresAt: new Date(Date.now() + 10 * 60 * 1000)
   });
-  const user = await client.users.fetch(order.discordUserId);
-  await user.send(`Your purchase has been verified. Your one-time redemption code is: **${rawCode}**. It expires in 10 minutes. Use /redeem in the server where you purchased.`);
+  try {
+    const user = await client.users.fetch(order.discordUserId);
+    await user.send({ content: `Your purchase has been verified. Your one-time redemption code is: **${rawCode}**. It expires in 10 minutes. Use /redeem in the server where you purchased.`, allowedMentions: { parse: [] } });
+  } catch (error) {
+    await RedeemCode.deleteOne({ orderId: order._id }).catch(() => {});
+    throw new Error("Verified order could not be delivered by DM; no redemption code remains active.");
+  }
 }
 
 async function execute(interaction) {
@@ -170,6 +175,7 @@ async function execute(interaction) {
   if (interaction.commandName === "shop") {
     const products = await Product.find({ guildId: interaction.guildId, active: true }).sort({ createdAt: -1 }).limit(20);
     if (!products.length) return interaction.reply({ content: "There are no shirts listed yet. Staff can add one with /product create.", ephemeral: true });
+    await track(interaction.guildId, "shop_view", { userId: interaction.user.id });
     const embed = new EmbedBuilder().setColor(0x279BFF).setTitle("Crystal Designs • Shirt Shop")
       .setDescription(products.map(p => `**${p.name}** — ${p.robuxPrice.toLocaleString()} Robux\n${p.description}\n[View classic shirt](https://www.roblox.com/catalog/${p.classicShirtAssetId}/)\nProduct ID: \`${p.id}\``).join("\n\n"))
       .setFooter({ text: "Roblox checkout • Robux only" });
@@ -282,6 +288,7 @@ async function execute(interaction) {
       discordUserId: interaction.user.id, amount: product.robuxPrice, currency: "Robux",
       provider: "roblox", status: "pending"
     });
+    await track(interaction.guildId, "purchase_started", { productId: product._id, orderId: order._id, userId: interaction.user.id });
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setLabel("Open classic shirt on Roblox").setStyle(ButtonStyle.Link)
         .setURL(`https://www.roblox.com/catalog/${product.classicShirtAssetId}/`)
@@ -294,16 +301,22 @@ async function execute(interaction) {
 
   if (interaction.commandName === "redeem") {
     const supplied = interaction.options.getString("code", true).trim().toUpperCase();
+    if (!/^[A-F0-9]{48}$/.test(supplied)) return interaction.reply({ content: "That code is invalid, expired, or already used.", ephemeral: true });
+    const attempts = await RedeemAttempt.countDocuments({ guildId: interaction.guildId, discordUserId: interaction.user.id, createdAt: { $gte: new Date(Date.now() - 15 * 60 * 1000) } });
+    if (attempts >= 8) return interaction.reply({ content: "Too many redemption attempts. Try again in 15 minutes.", ephemeral: true });
+    await RedeemAttempt.create({ guildId: interaction.guildId, discordUserId: interaction.user.id });
     const codeHash = hashCode(supplied);
     const record = await RedeemCode.findOneAndUpdate({
       codeHash, guildId: interaction.guildId, discordUserId: interaction.user.id,
       redeemedAt: null, expiresAt: { $gt: new Date() }
     }, { $set: { redeemedAt: new Date() } }, { new: true });
     if (!record) return interaction.reply({ content: "That code is invalid, expired, already used, or belongs to another account/server.", ephemeral: true });
-    const key = `CD-${crypto.randomBytes(4).toString("hex").toUpperCase()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-    await LicenseKey.create({ guildId: record.guildId, discordUserId: record.discordUserId, orderId: record.orderId, key });
-    await Order.updateOne({ _id: record.orderId, status: "verified" }, { $set: { status: "delivered", deliveredAt: new Date() } });
-    return interaction.reply({ content: `Redemption successful. Your product key is:\n\n\`${key}\`\n\nKeep it private.`, ephemeral: true });
+    const key = "CD-" + crypto.randomBytes(16).toString("hex").toUpperCase();
+    const license = await LicenseKey.findOneAndUpdate({ orderId: record.orderId }, { $setOnInsert: { guildId: record.guildId, discordUserId: record.discordUserId, orderId: record.orderId, key } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    const delivered = await Order.findOneAndUpdate({ _id: record.orderId, guildId: record.guildId, discordUserId: record.discordUserId, status: "verified" }, { $set: { status: "delivered", deliveredAt: new Date() } }, { new: true });
+    if (!delivered && !(await Order.exists({ _id: record.orderId, guildId: record.guildId, discordUserId: record.discordUserId, status: "delivered" }))) return interaction.reply({ content: "This order is no longer eligible for delivery. Contact server support.", ephemeral: true });
+    await track(record.guildId, "order_delivered", { orderId: record.orderId, userId: interaction.user.id });
+    return interaction.reply({ content: "Redemption successful. Your product key is:\n\n`" + license.key + "`\n\nKeep it private.", ephemeral: true });
   }
 
   if (interaction.commandName === "owner") {

@@ -2,6 +2,7 @@ require("dotenv").config();
 const { Client, GatewayIntentBits, Events } = require("discord.js");
 const { validateEnv } = require("./config");
 const { connectDatabase } = require("./db");
+const setup = require("./setup");
 const { commands, body } = require("./register-commands");
 const commandMap = new Map(commands.map(c => [c.command.name, c]));
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });

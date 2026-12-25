@@ -26,17 +26,18 @@ async function execute(i) {
   }
   const product = await Product.findOne({ _id: order.productId, guildId: i.guildId });
   if (!product) return i.reply({ content: "The product linked to this order could not be found.", ephemeral: true });
+  let reviewRecord;
   try {
-    const review = await Review.create({ guildId: i.guildId, orderId: order._id, productId: product._id, discordUserId: i.user.id, rating, comment });
+    reviewRecord = await Review.create({ guildId: i.guildId, orderId: order._id, productId: product._id, discordUserId: i.user.id, rating, comment });
     const embed = new EmbedBuilder().setColor(0x279BFF).setTitle("Customer Review").setDescription(comment)
       .addFields(
         { name: "Product", value: product.name.slice(0, 256), inline: true },
         { name: "Rating", value: "⭐".repeat(rating) + " (" + rating + "/5)", inline: true },
         { name: "Verified buyer", value: "<@" + i.user.id + ">", inline: true }
-      ).setFooter({ text: "Crystal Designs • Verified purchase" }).setTimestamp(review.createdAt);
+      ).setFooter({ text: "Crystal Designs • Verified purchase" }).setTimestamp(reviewRecord.createdAt);
     if (product.imageUrl && /^https:\/\//i.test(product.imageUrl)) embed.setThumbnail(product.imageUrl);
     await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
-    await AnalyticsEvent.create({ guildId: i.guildId, event: "review_submitted", productId: product._id, orderId: order._id, userId: i.user.id });
+    await AnalyticsEvent.create({ guildId: i.guildId, event: "review_submitted", productId: product._id, orderId: order._id, userId: i.user.id }).catch(() => {});
     await audit(i.guildId, i.user.id, "review.submitted", review.id, { productId: product.id, rating });
     return i.reply({ content: "Thank you! Your review has been posted in the reviews channel.", ephemeral: true });
   } catch (error) {

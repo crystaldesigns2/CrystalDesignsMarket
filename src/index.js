@@ -176,6 +176,103 @@ async function execute(interaction) {
     return interaction.reply({ embeds: [embed], ephemeral: true });
   }
 
+  if (interaction.commandName === "forum-publish") {
+    if (!isStaff(interaction)) return interaction.reply({ content: "You need Manage Server permission to publish catalogue posts.", ephemeral: true });
+    const productId = interaction.options.getString("product-id", true).trim();
+    if (!mongoose.isValidObjectId(productId)) return interaction.reply({ content: "That product ID is invalid.", ephemeral: true });
+    const product = await Product.findOne({ _id: productId, guildId: interaction.guildId, active: true });
+    if (!product) return interaction.reply({ content: "Active shirt not found in this server.", ephemeral: true });
+    const forum = interaction.options.getChannel("forum", true);
+    const me = await interaction.guild.members.fetchMe();
+    if (!forum.isThreadOnly() || !forum.permissionsFor(me)?.has(["ViewChannel", "SendMessages", "SendMessagesInThreads", "EmbedLinks"])) return interaction.reply({ content: "I need View Channel, Send Messages, Send Messages in Threads and Embed Links permissions in that forum.", ephemeral: true });
+    const url = "https://www.roblox.com/catalog/" + product.classicShirtAssetId + "/";
+    const embed = new EmbedBuilder().setColor(0x279BFF).setTitle(product.name).setDescription(product.description || "Classic Roblox avatar shirt.")
+      .addFields({ name: "Price", value: product.robuxPrice.toLocaleString() + " Robux", inline: true }, { name: "Type", value: "Classic Shirt", inline: true })
+      .setURL(url).setFooter({ text: "Crystal Designs • Roblox checkout" });
+    if (product.imageUrl && isHttpsUrl(product.imageUrl)) embed.setImage(product.imageUrl);
+    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel("Buy Shirt").setStyle(ButtonStyle.Link).setURL(url));
+    const thread = await forum.threads.create({ name: product.name.slice(0, 100), message: { embeds: [embed], components: [row], allowedMentions: { parse: [] } }, reason: "Crystal Designs shirt catalogue publication" });
+    await track(interaction.guildId, "forum_published", { productId: product._id, userId: interaction.user.id, metadata: { threadId: thread.id } });
+    return interaction.reply({ content: "Published " + product.name + " in " + thread.toString() + ".", ephemeral: true });
+  }
+
+  if (interaction.commandName === "settings") {
+    if (!isStaff(interaction)) return interaction.reply({ content: "You need Manage Server permission to configure marketplace settings.", ephemeral: true });
+    const channel = interaction.options.getChannel("reviews-channel");
+    if (!channel) return interaction.reply({ content: "Choose a reviews channel with /settings reviews-channel:#channel.", ephemeral: true });
+    const me = await interaction.guild.members.fetchMe();
+    if (!channel.permissionsFor(me)?.has(["ViewChannel", "SendMessages", "EmbedLinks"])) return interaction.reply({ content: "I need View Channel, Send Messages and Embed Links permissions in that channel.", ephemeral: true });
+    await GuildConfig.findOneAndUpdate({ guildId: interaction.guildId }, { $set: { guildId: interaction.guildId, "channels.reviews": channel.id } }, { upsert: true, setDefaultsOnInsert: true });
+    return interaction.reply({ content: "Buyer reviews will be posted in " + channel.toString() + ".", ephemeral: true });
+  }
+
+  if (interaction.commandName === "review") {
+    const productId = interaction.options.getString("product-id", true).trim();
+    const rating = interaction.options.getInteger("rating", true);
+    const comment = interaction.options.getString("comment", true).trim();
+    if (!mongoose.isValidObjectId(productId) || comment.length < 10 || comment.length > 1000) return interaction.reply({ content: "Please provide a valid product ID and a 10–1,000 character review.", ephemeral: true });
+    const product = await Product.findOne({ _id: productId, guildId: interaction.guildId, active: true });
+    if (!product) return interaction.reply({ content: "Active shirt not found in this server.", ephemeral: true });
+    const order = await Order.findOne({ guildId: interaction.guildId, productId: product._id, discordUserId: interaction.user.id, status: { $in: ["verified", "delivered"] }, verifiedAt: { $ne: null } }).sort({ verifiedAt: -1 });
+    if (!order) return interaction.reply({ content: "Reviews are limited to buyers with a verified purchase for this shirt. Roblox ownership alone is not accepted as proof.", ephemeral: true });
+    const config = await GuildConfig.findOne({ guildId: interaction.guildId });
+    const channel = config?.channels?.reviews ? await interaction.guild.channels.fetch(config.channels.reviews).catch(() => null) : null;
+    const me = await interaction.guild.members.fetchMe();
+    if (!channel?.isTextBased() || !channel.permissionsFor(me)?.has(["ViewChannel", "SendMessages", "EmbedLinks"])) return interaction.reply({ content: "The reviews channel is not configured or I cannot post there. Ask a server manager to run /settings.", ephemeral: true });
+    let review;
+    try {
+      review = await Review.create({ guildId: interaction.guildId, productId: product._id, orderId: order._id, discordUserId: interaction.user.id, rating, comment });
+      const embed = new EmbedBuilder().setColor(0x279BFF).setTitle("Verified Buyer Review").setDescription(comment)
+        .addFields({ name: "Shirt", value: product.name.slice(0, 256), inline: true }, { name: "Rating", value: "⭐".repeat(rating) + " (" + rating + "/5)", inline: true }, { name: "Buyer", value: "<@" + interaction.user.id + ">", inline: true })
+        .setFooter({ text: "Crystal Designs • Verified purchase" }).setTimestamp(review.createdAt);
+      if (product.imageUrl && isHttpsUrl(product.imageUrl)) embed.setThumbnail(product.imageUrl);
+      const posted = await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+      review.channelId = channel.id; review.messageId = posted.id; await review.save();
+      await track(interaction.guildId, "review_submitted", { productId: product._id, orderId: order._id, userId: interaction.user.id });
+      return interaction.reply({ content: "Thank you! Your verified review has been posted in " + channel.toString() + ".", ephemeral: true });
+    } catch (error) {
+      if (error?.code === 11000) return interaction.reply({ content: "You have already reviewed this shirt. One review per buyer per product is allowed.", ephemeral: true });
+      if (review) await Review.deleteOne({ _id: review._id }).catch(() => {});
+      throw error;
+    }
+  }
+
+  if (interaction.commandName === "analytics") {
+    if (!isStaff(interaction)) return interaction.reply({ content: "Analytics are restricted to server managers and administrators.", ephemeral: true });
+    const sub = interaction.options.getSubcommand();
+    const since = new Date(Date.now() - 30 * 86400000);
+    if (sub === "product") {
+      const id = interaction.options.getString("product-id", true).trim();
+      if (!mongoose.isValidObjectId(id)) return interaction.reply({ content: "Invalid product ID.", ephemeral: true });
+      const product = await Product.findOne({ _id: id, guildId: interaction.guildId });
+      if (!product) return interaction.reply({ content: "Product not found in this server.", ephemeral: true });
+      const [views, starts, verified, delivered, reviews, average] = await Promise.all([
+        AnalyticsEvent.countDocuments({ guildId: interaction.guildId, productId: product._id, event: "shop_view" }),
+        AnalyticsEvent.countDocuments({ guildId: interaction.guildId, productId: product._id, event: "purchase_started" }),
+        Order.countDocuments({ guildId: interaction.guildId, productId: product._id, status: { $in: ["verified", "delivered"] } }),
+        Order.countDocuments({ guildId: interaction.guildId, productId: product._id, status: "delivered" }),
+        Review.countDocuments({ guildId: interaction.guildId, productId: product._id, status: "published" }),
+        Review.aggregate([{ $match: { guildId: interaction.guildId, productId: product._id, status: "published" } }, { $group: { _id: null, avg: { $avg: "$rating" } } }])
+      ]);
+      const embed = new EmbedBuilder().setColor(0x279BFF).setTitle("Product analytics • " + product.name)
+        .addFields({ name: "Shop views", value: String(views), inline: true }, { name: "Purchase starts", value: String(starts), inline: true }, { name: "Verified orders", value: String(verified), inline: true }, { name: "Delivered", value: String(delivered), inline: true }, { name: "Reviews", value: String(reviews), inline: true }, { name: "Average rating", value: reviews ? (average[0]?.avg || 0).toFixed(2) + "/5" : "No reviews", inline: true })
+        .setFooter({ text: "Shop views are /shop requests; direct Roblox link clicks are not observable." });
+      return interaction.reply({ embeds: [embed], ephemeral: true });
+    }
+    const [products, active, views, starts, orders, verified, delivered, reviews, average, events30] = await Promise.all([
+      Product.countDocuments({ guildId: interaction.guildId }), Product.countDocuments({ guildId: interaction.guildId, active: true }),
+      AnalyticsEvent.countDocuments({ guildId: interaction.guildId, event: "shop_view" }), AnalyticsEvent.countDocuments({ guildId: interaction.guildId, event: "purchase_started" }),
+      Order.countDocuments({ guildId: interaction.guildId }), Order.countDocuments({ guildId: interaction.guildId, status: { $in: ["verified", "delivered"] } }),
+      Order.countDocuments({ guildId: interaction.guildId, status: "delivered" }), Review.countDocuments({ guildId: interaction.guildId, status: "published" }),
+      Review.aggregate([{ $match: { guildId: interaction.guildId, status: "published" } }, { $group: { _id: null, avg: { $avg: "$rating" } } }]),
+      AnalyticsEvent.countDocuments({ guildId: interaction.guildId, createdAt: { $gte: since } })
+    ]);
+    const embed = new EmbedBuilder().setColor(0x279BFF).setTitle("Crystal Designs • Marketplace analytics")
+      .addFields({ name: "Products", value: active + " active / " + products + " total", inline: true }, { name: "Shop views", value: String(views), inline: true }, { name: "Purchase starts", value: String(starts), inline: true }, { name: "Orders recorded", value: String(orders), inline: true }, { name: "Verified orders", value: String(verified), inline: true }, { name: "Delivered", value: String(delivered), inline: true }, { name: "Reviews", value: String(reviews), inline: true }, { name: "Average rating", value: reviews ? (average[0]?.avg || 0).toFixed(2) + "/5" : "No reviews", inline: true }, { name: "Events (30 days)", value: String(events30), inline: true })
+      .setFooter({ text: "Roblox purchases and external link clicks are not counted unless independently verified." });
+    return interaction.reply({ embeds: [embed], ephemeral: true });
+  }
+
   if (interaction.commandName === "purchase") {
     const id = interaction.options.getString("product-id", true);
     const product = await Product.findOne({ _id: id, guildId: interaction.guildId, active: true });

@@ -42,6 +42,7 @@ async function execute(i) {
     return i.reply({ content: "Thank you! Your review has been posted in the reviews channel.", ephemeral: true });
   } catch (error) {
     if (error?.code === 11000) return i.reply({ content: "You've already reviewed this order. Each verified order can receive one review.", ephemeral: true });
+    if (reviewRecord) await Review.deleteOne({ _id: reviewRecord._id, guildId: i.guildId }).catch(() => {});
     throw error;
   }
 }

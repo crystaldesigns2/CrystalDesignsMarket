@@ -59,9 +59,32 @@ const orderSchema = new Schema({
   amount: Number,
   currency: String,
   status: { type: String, enum: ["pending", "verified", "delivered", "failed", "refunded"], default: "pending" },
-  deliveredAt: Date
+  deliveredAt: Date,
+  verifiedAt: Date
 }, { timestamps: true });
 orderSchema.index({ guildId: 1, provider: 1, providerTransactionId: 1 }, { unique: true, sparse: true });
+
+const reviewSchema = new Schema({
+  guildId: { type: String, required: true, index: true },
+  orderId: { type: Schema.Types.ObjectId, ref: "Order", required: true },
+  productId: { type: Schema.Types.ObjectId, ref: "Product", required: true },
+  discordUserId: { type: String, required: true },
+  rating: { type: Number, required: true, min: 1, max: 5 },
+  comment: { type: String, required: true, maxlength: 1000 },
+  status: { type: String, enum: ["published", "hidden"], default: "published" }
+}, { timestamps: true });
+reviewSchema.index({ guildId: 1, orderId: 1 }, { unique: true });
+reviewSchema.index({ guildId: 1, productId: 1, status: 1 });
+
+const analyticsEventSchema = new Schema({
+  guildId: { type: String, required: true, index: true },
+  event: { type: String, enum: ["catalog_view", "review_submitted", "order_verified", "order_delivered"], required: true },
+  productId: { type: Schema.Types.ObjectId, ref: "Product" },
+  orderId: { type: Schema.Types.ObjectId, ref: "Order" },
+  userId: String,
+  metadata: { type: Schema.Types.Mixed, default: {} }
+}, { timestamps: true });
+analyticsEventSchema.index({ guildId: 1, event: 1, createdAt: -1 });
 
 const subscriptionSchema = new Schema({
   guildId: { type: String, required: true, index: true },
@@ -109,5 +132,7 @@ module.exports = {
   Subscription: mongoose.model("Subscription", subscriptionSchema),
   Customer: mongoose.model("Customer", customerSchema),
   AuditLog: mongoose.model("AuditLog", auditSchema),
-  SetupSession: mongoose.model("SetupSession", setupSessionSchema)
+  SetupSession: mongoose.model("SetupSession", setupSessionSchema),
+  Review: mongoose.model("Review", reviewSchema),
+  AnalyticsEvent: mongoose.model("AnalyticsEvent", analyticsEventSchema)
 };

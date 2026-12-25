@@ -1,5 +1,5 @@
 const { SlashCommandBuilder, EmbedBuilder } = require("discord.js");
-const { Customer } = require("../models");
+const { Customer } = require("./models");
 const command = new SlashCommandBuilder().setName("points").setDescription("View your Crystal Designs loyalty points")
   .addUserOption(o => o.setName("customer").setDescription("Staff: view a customer's points"));
 async function execute(i) {

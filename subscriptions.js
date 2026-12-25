@@ -1,4 +1,4 @@
-const { Subscription, GuildConfig } = require("../models");
+const { Subscription, GuildConfig } = require("./models");
 function addMonths(date, months) {
   const result = new Date(date);
   const day = result.getDate();

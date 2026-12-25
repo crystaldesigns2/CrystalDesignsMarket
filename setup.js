@@ -3,8 +3,8 @@ const {
   ChannelSelectMenuBuilder, RoleSelectMenuBuilder, ModalBuilder, TextInputBuilder,
   TextInputStyle, PermissionFlagsBits
 } = require("discord.js");
-const { GuildConfig, SetupSession } = require("../models");
-const { audit } = require("../audit");
+const { GuildConfig, SetupSession } = require("./models");
+const { audit } = require("./audit");
 
 const steps = ["welcome", "store", "channels", "roles", "branding", "payments", "finish"];
 const command = new SlashCommandBuilder()
